@@ -5,8 +5,9 @@ from flask import Flask, request, jsonify
 
 app = Flask(__name__)
 
-INSTANCE_ID = os.getenv("ULTRAMSG_INSTANCE", "")
-TOKEN = os.getenv("ULTRAMSG_TOKEN", "")
+VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "my_verify_token")
+WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "")
+PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "")
 
 PAIR_PATTERN = re.compile(r"^\s*[^=\r\n]+\s*=\s*(-?\d+(?:\.\d+)?)\s*$", re.MULTILINE)
 
@@ -23,24 +24,40 @@ def calculate_total(text: str):
 @app.route("/webhook", methods=["GET", "POST"])
 def webhook():
     if request.method == "GET":
+        mode = request.args.get("hub.mode")
+        token = request.args.get("hub.verify_token")
+        challenge = request.args.get("hub.challenge")
+        if mode == "subscribe" and token == VERIFY_TOKEN:
+            return challenge, 200
         return "Bot chal raha hai", 200
 
     data = request.get_json(silent=True) or {}
-    msg_data = data.get("data") if isinstance(data.get("data"), dict) else data
+    try:
+        entries = data.get("entry", [])
+        for entry in entries:
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+                messages = value.get("messages", [])
+                for msg in messages:
+                    if msg.get("type") != "text":
+                        continue
+                    sender = msg.get("from", "")
+                    body = msg.get("text", {}).get("body", "")
+                    total, count = calculate_total(body)
+                    if count > 0 and sender and WHATSAPP_TOKEN and PHONE_NUMBER_ID:
+                        url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+                        headers = {
+                            "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+                            "Content-Type": "application/json",
+                        }
+                        payload = {
+                            "messaging_product": "whatsapp",
+                            "to": sender,
+                            "type": "text",
+                            "text": {"body": f"Entries: {count}\nTotal: {total}"},
+                        }
+                        requests.post(url, headers=headers, json=payload, timeout=15)
+    except Exception as e:
+        print("Webhook error:", e)
 
-    if msg_data.get("fromMe") is True:
-        return jsonify({"ok": True}), 200
-
-    body = str(msg_data.get("body") or "")
-    sender = str(msg_data.get("from") or "")
-    total, count = calculate_total(body)
-
-    if count > 0 and sender and INSTANCE_ID and TOKEN:
-        url = f"https://api.ultramsg.com/{INSTANCE_ID}/messages/chat"
-        requests.post(
-            url,
-            data={"token": TOKEN, "to": sender, "body": f"Entries: {count}\nTotal: {total}"},
-            timeout=15,
-        )
-
-    return jsonify({"ok": True, "count": count, "total": total}), 200
+    return jsonify({"status": "ok"}), 200
